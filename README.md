@@ -94,7 +94,7 @@ open MacPilot.xcodeproj
 1. In Xcode → target **MacPilotHelper** → **Signing & Capabilities** → set **Team** to your Apple ID (a free account works).
 2. **Run** (▶). A 📡 icon appears in the menu bar.
 3. Click the menu-bar icon → **grant Accessibility** (System Settings → Privacy & Security → Accessibility → enable *MacPilot Helper*). Required for input injection — one time, persists.
-4. On your phone, open the **`http://<your-mac-name>.local:8765`** shown in the menu (or scan the QR).
+4. On your phone, open the **`http://<your-mac-name>.local:8766`** shown in the menu (or scan the QR).
 
 ### Run it as an always-on server (recommended)
 
@@ -134,7 +134,7 @@ deploy.sh                 build → ~/Applications → launchd restart
 ## Security
 
 LAN-only and **unauthenticated by default** — anyone on the same Wi-Fi can connect.
-Keep it on a trusted home network and **do not expose port 8765 to the internet.**
+Keep it on a trusted home network and **do not expose port 8766 to the internet.**
 
 ## Credits & Attribution
 

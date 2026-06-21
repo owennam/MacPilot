@@ -6,8 +6,24 @@
   const dot = document.getElementById("dot");
   let ws = null, reconnectTimer = null;
 
+  // ───────── 접속 토큰 ─────────
+  // 최초 접속은 QR/URL 의 ?k=… 로 토큰을 받아 캐시한다. 이후 새로고침/재연결은 캐시 사용.
+  const TOKEN_KEY = "macpilot_token";
+  const urlToken = new URLSearchParams(location.search).get("k");
+  if (urlToken) {
+    try { localStorage.setItem(TOKEN_KEY, urlToken); } catch (e) {}
+    // 주소창에서 토큰 제거(어깨너머 노출·실수 공유 방지). 저장은 이미 끝남.
+    history.replaceState(null, "", location.pathname);
+  }
+  function getToken() {
+    if (urlToken) return urlToken;
+    try { return localStorage.getItem(TOKEN_KEY) || ""; } catch (e) { return ""; }
+  }
+
   function connect() {
-    ws = new WebSocket(`ws://${location.host}/ws`);
+    const token = getToken();
+    if (!token) { setStatus(false); statusEl.textContent = "접근 키 없음 · 메뉴바 QR을 스캔하세요"; return; }
+    ws = new WebSocket(`ws://${location.host}/ws?k=${encodeURIComponent(token)}`);
     ws.onopen = () => { setStatus(true); send({ t: "hello", name: "Safari" }); send({ t: "getDeck" }); };
     ws.onclose = () => { setStatus(false); scheduleReconnect(); };
     ws.onerror = () => { try { ws.close(); } catch (e) {} };

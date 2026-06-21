@@ -51,6 +51,17 @@ struct MenuContentView: View {
                     .font(.callout)
                     .foregroundStyle(server.activeClients > 0 ? .green : .secondary)
 
+                // 접속 토큰: URL/QR 에 포함됨. 재발급 시 기존 기기는 즉시 차단.
+                HStack(spacing: 6) {
+                    Image(systemName: "key.fill").foregroundStyle(.secondary).font(.caption)
+                    Text("접근 키 보호됨")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("토큰 재발급") { server.regenerateToken() }
+                        .controlSize(.small)
+                }
+
                 // 진단: 명령 수가 늘면 '도착은 함' → 안 움직이면 권한 문제
                 Text("받은 명령: \(server.commandCount)  (\(server.lastCommand))")
                     .font(.caption)

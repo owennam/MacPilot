@@ -16,7 +16,10 @@ final class HelperServer: ObservableObject {
     @Published var commandCount = 0
     @Published var lastCommand = "-"
 
-    let port: UInt16 = 8765
+    let port: UInt16 = 8766   // 8765는 로컬 finance 서버가 사용 중이라 변경
+
+    /// 로컬 접속 토큰(공유 시크릿). URL/QR 에 `?k=…` 로 실린다.
+    @Published private(set) var token: String = TokenStore.loadOrCreate()
 
     private var listener: NWListener?
     private var connections: [ObjectIdentifier: HTTPWebSocketConnection] = [:]
@@ -62,7 +65,7 @@ final class HelperServer: ObservableObject {
     }
 
     private func accept(_ connection: NWConnection) {
-        let client = HTTPWebSocketConnection(connection: connection)
+        let client = HTTPWebSocketConnection(connection: connection, token: token)
         let key = ObjectIdentifier(client)
 
         client.onCommand = { [weak self, weak client] command in
@@ -111,20 +114,34 @@ final class HelperServer: ObservableObject {
     }
 
     private func updateURL() {
+        let q = "?k=\(token)"   // 접속 토큰을 URL/QR 에 포함
         // .local 고정 주소 우선 (IP가 바뀌어도 안 변함)
         if let host = NetworkInfo.localHostName() {
-            httpURL = "http://\(host):\(port)"
+            httpURL = "http://\(host):\(port)/\(q)"
         } else if let ip = NetworkInfo.primaryIPv4() {
-            httpURL = "http://\(ip):\(port)"
+            httpURL = "http://\(ip):\(port)/\(q)"
         } else {
-            httpURL = "http://localhost:\(port)"
+            httpURL = "http://localhost:\(port)/\(q)"
         }
         // IP 폴백 (mDNS 안 될 때용)
         if let ip = NetworkInfo.primaryIPv4() {
-            ipFallback = "또는 http://\(ip):\(port)"
+            ipFallback = "또는 http://\(ip):\(port)/\(q)"
         } else {
             ipFallback = ""
         }
+    }
+
+    /// 토큰을 재발급한다. 기존 토큰을 알던 모든 기기는 즉시 차단되고, 활성 연결은 끊긴다.
+    /// 새 QR/URL 로 다시 접속해야 한다.
+    func regenerateToken() {
+        token = TokenStore.regenerate()
+        // 현재 열린 연결을 모두 종료 → 구 토큰 클라이언트 강제 분리
+        for (_, client) in connections { client.close() }
+        connections.removeAll()
+        upgradedKeys.removeAll()
+        activeClients = 0
+        EventInjector.releaseAll()
+        updateURL()
     }
 
     // MARK: - 손쉬운 사용(Accessibility) 권한

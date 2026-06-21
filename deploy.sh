@@ -36,4 +36,4 @@ ditto "./.release/Build/Products/Release/MacPilot Helper.app" "$HOME/Application
 echo "▸ 서버 재시작…"
 launchctl kickstart -k "gui/$(id -u)/com.joonlab.macpilot.helper"
 
-echo "✅ 배포 완료 — http://$(scutil --get LocalHostName).local:8765"
+echo "✅ 배포 완료 — http://$(scutil --get LocalHostName).local:8766"

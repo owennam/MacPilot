@@ -9,6 +9,7 @@ import Network
 ///       `Upgrade: websocket` 이면 101 핸드셰이크 후 텍스트 프레임을 명령으로 디코드.
 final class HTTPWebSocketConnection {
     private let connection: NWConnection
+    private let token: String
     private var buffer = [UInt8]()
     private var didUpgrade = false
     private var closing = false
@@ -17,8 +18,9 @@ final class HTTPWebSocketConnection {
     var onUpgrade: (() -> Void)?
     var onClose: (() -> Void)?
 
-    init(connection: NWConnection) {
+    init(connection: NWConnection, token: String) {
         self.connection = connection
+        self.token = token
     }
 
     func start() {
@@ -83,11 +85,16 @@ final class HTTPWebSocketConnection {
             headers[key] = value
         }
 
+        // 인증: 쿼리 `?k=…` 또는 쿠키 `mp_token` 중 하나가 서버 토큰과 일치해야 한다.
+        let provided = Self.queryValue("k", in: path) ?? Self.cookieValue("mp_token", in: headers["cookie"])
+        let authed = Self.constantTimeEquals(provided, token)
+
         if headers["upgrade"]?.lowercased().contains("websocket") == true,
            let key = headers["sec-websocket-key"] {
+            guard authed else { sendSimple(status: "401 Unauthorized", body: "invalid or missing token"); return }
             performHandshake(key: key)
         } else {
-            serveStatic(path: path)
+            serveStatic(path: path, authed: authed)
         }
     }
 
@@ -109,7 +116,9 @@ final class HTTPWebSocketConnection {
         parseFrames() // 버퍼에 남은 프레임 즉시 처리
     }
 
-    private func serveStatic(path: String) {
+    private func serveStatic(path: String, authed: Bool) {
+        guard authed else { sendUnauthorizedPage(); return }
+
         let clean = path.split(separator: "?").first.map(String.init) ?? path
         let asset: (name: String, ext: String, mime: String)?
         switch clean {
@@ -128,15 +137,39 @@ final class HTTPWebSocketConnection {
               let body = try? Data(contentsOf: url)
         else { sendSimple(status: "404 Not Found", body: "Not Found"); return }
 
+        // 유효 토큰으로 접속한 기기에는 쿠키를 심어 새로고침/하위 리소스 요청에도 인증이 유지되게 한다.
         let head = "HTTP/1.1 200 OK\r\n"
             + "Content-Type: \(asset.mime)\r\n"
             + "Content-Length: \(body.count)\r\n"
+            + "Set-Cookie: mp_token=\(token); Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax\r\n"
             + "Cache-Control: no-store\r\n"
             + "Connection: close\r\n\r\n"
         var response = Data(head.utf8)
         response.append(body)
         closing = true
         connection.send(content: response, completion: .contentProcessed { [weak self] _ in
+            self?.connection.cancel()
+        })
+    }
+
+    /// 토큰 없이 접속한 브라우저에 안내 페이지(401)를 보낸다. 외부 리소스를 참조하지 않는다.
+    private func sendUnauthorizedPage() {
+        let html = """
+        <!doctype html><meta charset=utf-8>
+        <meta name=viewport content="width=device-width,initial-scale=1">
+        <title>MacPilot — 인증 필요</title>
+        <body style="font-family:-apple-system,system-ui,sans-serif;background:#111;color:#eee;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;text-align:center;padding:24px">
+        <div><h2 style="margin:0 0 8px">🔒 접근 권한이 없습니다</h2>
+        <p style="color:#aaa;line-height:1.5">맥 메뉴바의 MacPilot 아이콘을 열어<br><b>QR 코드를 스캔</b>하거나 표시된 URL로 접속하세요.</p></div>
+        </body>
+        """
+        let head = "HTTP/1.1 401 Unauthorized\r\n"
+            + "Content-Type: text/html; charset=utf-8\r\n"
+            + "Content-Length: \(html.utf8.count)\r\n"
+            + "Cache-Control: no-store\r\n"
+            + "Connection: close\r\n\r\n"
+        closing = true
+        connection.send(content: Data((head + html).utf8), completion: .contentProcessed { [weak self] _ in
             self?.connection.cancel()
         })
     }
@@ -152,6 +185,12 @@ final class HTTPWebSocketConnection {
     private func closeNow() {
         closing = true
         connection.cancel()
+    }
+
+    /// 외부(서버)에서 강제로 연결을 끊는다. 토큰 재발급 시 구 클라이언트 분리에 사용.
+    func close() {
+        if didUpgrade { sendFrame(opcode: 0x8, payload: Data()) }  // WebSocket close 프레임
+        closeNow()
     }
 
     // MARK: - WebSocket 프레임
@@ -237,6 +276,40 @@ final class HTTPWebSocketConnection {
     }
 
     // MARK: - 유틸
+
+    /// 요청 경로(`/ws?k=abc&x=1`)의 쿼리스트링에서 name 값을 꺼낸다.
+    private static func queryValue(_ name: String, in path: String) -> String? {
+        guard let q = path.split(separator: "?", maxSplits: 1).dropFirst().first else { return nil }
+        for pair in q.split(separator: "&") {
+            let kv = pair.split(separator: "=", maxSplits: 1)
+            guard kv.first.map(String.init) == name else { continue }
+            let raw = kv.count > 1 ? String(kv[1]) : ""
+            return raw.removingPercentEncoding ?? raw
+        }
+        return nil
+    }
+
+    /// Cookie 헤더(`a=1; mp_token=abc`)에서 name 값을 꺼낸다.
+    private static func cookieValue(_ name: String, in header: String?) -> String? {
+        guard let header else { return nil }
+        for part in header.split(separator: ";") {
+            let kv = part.split(separator: "=", maxSplits: 1)
+            guard kv.count == 2,
+                  kv[0].trimmingCharacters(in: .whitespaces) == name else { continue }
+            return kv[1].trimmingCharacters(in: .whitespaces)
+        }
+        return nil
+    }
+
+    /// 타이밍 공격을 피하기 위한 상수시간 비교. 빈 토큰/불일치는 false.
+    private static func constantTimeEquals(_ a: String?, _ b: String) -> Bool {
+        guard let a, !b.isEmpty else { return false }
+        let lhs = Array(a.utf8), rhs = Array(b.utf8)
+        guard lhs.count == rhs.count else { return false }
+        var diff: UInt8 = 0
+        for i in 0..<rhs.count { diff |= lhs[i] ^ rhs[i] }
+        return diff == 0
+    }
 
     private func indexOfCRLFCRLF(_ b: [UInt8]) -> Int? {
         guard b.count >= 4 else { return nil }
